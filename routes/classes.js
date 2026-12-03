@@ -1,7 +1,7 @@
 const express = require('express');
 const supabase = require('../services/supabase');
 const { buildGradesSectionsView } = require('../services/academicStructure');
-const { teacherClasses } = require('../services/rules');
+const { ADMIN_ROLES, teacherClasses } = require('../services/rules');
 const store = require('../services/attendanceStore');
 
 const router = express.Router();
@@ -53,6 +53,15 @@ router.get('/mine', async (req, res) => {
     if (user.role === 'teacher') {
       const grades = await buildGradesSectionsView(user.school_id);
       return res.json({ classes: teacherClasses(user, grades) });
+    }
+
+    if (req.query.purpose === 'attendance' && ADMIN_ROLES.includes(user.role)) {
+      const grades = await buildGradesSectionsView(user.school_id);
+      const classes = grades.flatMap((grade) => (grade.sections || []).map((section) => ({
+        grade: grade.name, section: section.name, label: `${grade.name} ${section.name}`.trim(),
+        studentCount: section.studentCount || 0,
+      })));
+      return res.json({ classes });
     }
 
     if (user.role === 'student') {

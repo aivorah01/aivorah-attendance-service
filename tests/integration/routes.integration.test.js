@@ -42,7 +42,10 @@ jest.mock('../../services/academicStructure', () => ({
 jest.mock('../../services/attendanceStore', () => ({
   roster: jest.fn(),
   recordsFor: jest.fn(async () => []),
-  upsertRecords: jest.fn(async () => {}),
+  readSession: jest.fn(async () => null),
+  finalizedDay: jest.fn(async () => []),
+  writeSession: jest.fn(async () => ({ version: 1, finalized: false, updatedAt: '2026-09-02T10:00:00Z' })),
+  classRange: jest.fn(async () => ({ days: [], records: [], sessions: [] })),
   studentHistory: jest.fn(async () => []),
   getStudent: jest.fn(),
   isParentOf: jest.fn(async () => false),
@@ -87,6 +90,13 @@ describe('GET /classes/mine', () => {
     const res = await request(app).get('/classes/mine').set(as('admin'));
     expect(res.body).toEqual({ classes: [] });
   });
+  test('the attendance workspace lists school classes for admins and keeps the teacher scope', async () => {
+    const path = '/classes/mine?purpose=attendance';
+    const admin = await request(app).get(path).set(as('admin'));
+    expect(admin.body.classes.map(({ section }) => section)).toEqual(['E2E-ATT', 'E2E-ATT-B']);
+    const teacher = await request(app).get(path).set(as('att'));
+    expect(teacher.body.classes.map(({ section }) => section)).toEqual(['E2E-ATT']);
+  });
   test('a teacher with no school gets an empty list', async () => {
     expect((await request(app).get('/classes/mine').set(as('noschool'))).body).toEqual({ classes: [] });
   });
@@ -116,10 +126,10 @@ describe('GET /attendance/class', () => {
     store.recordsFor.mockResolvedValueOnce([{ student_id: 'k1', status: 'absent' }]);
     const res = await request(app).get('/attendance/class').query(q).set(as('att'));
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ date: '2026-09-02', students: [
-      { id: 'k1', name: 'Kid One', email: 'kid@s1.org', photoUrl: null, status: 'absent' },
-      { id: 'k2', name: 'Kid Two', email: 'kid2@s1.org', photoUrl: 'p.png', status: null },
-    ] });
+    expect(res.body).toEqual(expect.objectContaining({ date: '2026-09-02', state: 'recorded', version: 0, students: [
+      expect.objectContaining({ id: 'k1', name: 'Kid One', status: 'absent', note: '' }),
+      expect.objectContaining({ id: 'k2', name: 'Kid Two', status: null }),
+    ] }));
     expect(store.roster).toHaveBeenCalledWith('s1', 'Grade 5', 'E2E-ATT');
   });
   test('another teacher: 403', async () => expect((await request(app).get('/attendance/class').query(q).set(as('other'))).status).toBe(403));
@@ -132,6 +142,22 @@ describe('GET /attendance/class', () => {
     store.roster.mockRejectedValueOnce(new Error('db down'));
     expect((await request(app).get('/attendance/class').query(q).set(as('att'))).status).toBe(500);
   });
+  test('returns a draft to the authorized teacher independently of official records', async () => {
+    store.readSession.mockResolvedValueOnce({ version: 4, draft: [{ student_id: 'k1', status: 'excused', note: 'Excused reason' }], finalized: false });
+    const result = await request(app).get('/attendance/class').query(q).set(as('att'));
+    expect(result.body).toEqual(expect.objectContaining({ state: 'draft', version: 4 }));
+    expect(result.body.students[0]).toEqual(expect.objectContaining({ status: 'excused', note: 'Excused reason' }));
+    expect(store.recordsFor).not.toHaveBeenCalled();
+  });
+  test('a submitted day displays the students originally marked', async () => {
+    store.readSession.mockResolvedValueOnce({ version: 4, finalized: true });
+    store.finalizedDay.mockResolvedValueOnce([{ student_id: 'former', status: 'excused', users: { id: 'former', name: 'Former student' } }]);
+    const result = await request(app).get('/attendance/class').query(q).set(as('att'));
+    expect(result.body).toEqual(expect.objectContaining({ state: 'submitted', canCorrect: false, students: [
+      expect.objectContaining({ id: 'former', status: 'excused' }),
+    ] }));
+    expect(store.roster).not.toHaveBeenCalled();
+  });
 });
 
 describe('POST /attendance/save', () => {
@@ -140,21 +166,20 @@ describe('POST /attendance/save', () => {
     const res = await request(app).post('/attendance/save').send(body).set(as('att'));
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true, date: '2026-09-02', saved: 2 });
-    const rows = store.upsertRecords.mock.calls[0][0];
-    expect(rows).toEqual([
-      expect.objectContaining({ student_id: 'k1', date: '2026-09-02', status: 'absent', school_id: 's1', grade: 'Grade 5', section: 'E2E-ATT', marked_by: 't1', marked_by_email: 'att@s1.org' }),
-      expect.objectContaining({ student_id: 'k2', status: 'late' }),
-    ]);
+    expect(store.writeSession).toHaveBeenCalledWith(expect.objectContaining({
+      p_school: 's1', p_grade: 'Grade 5', p_section: 'E2E-ATT', p_actor: 't1', p_mode: 'legacy',
+      p_entries: [{ student_id: 'k1', status: 'absent' }, { student_id: 'k2', status: 'late' }],
+    }));
   });
   test('another teacher: 403, nothing saved', async () => {
     expect((await request(app).post('/attendance/save').send(body).set(as('other'))).status).toBe(403);
-    expect(store.upsertRecords).not.toHaveBeenCalled();
+    expect(store.writeSession).not.toHaveBeenCalled();
   });
   test('a student from another class: 400, nothing saved', async () => {
     const res = await request(app).post('/attendance/save').send({ ...body, records: { k1: 'present', b1: 'present' } }).set(as('att'));
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/not in this class/);
-    expect(store.upsertRecords).not.toHaveBeenCalled();
+    expect(store.writeSession).not.toHaveBeenCalled();
   });
   test.each([
     ['bad status', { ...body, records: { k1: 'here' } }],
@@ -163,9 +188,56 @@ describe('POST /attendance/save', () => {
     ['no grade', { ...body, grade: undefined }],
   ])('400: %s', async (_n, bad) => {
     expect((await request(app).post('/attendance/save').send(bad).set(as('att'))).status).toBe(400);
-    expect(store.upsertRecords).not.toHaveBeenCalled();
+    expect(store.writeSession).not.toHaveBeenCalled();
   });
   test('401 without sign-in', async () => expect((await request(app).post('/attendance/save').send(body)).status).toBe(401));
+  const entries = [{ studentId: 'k1', status: 'excused', note: ' Family notified ' }, { studentId: 'k2', status: null, note: '' }];
+  test('validates and saves a partial, versioned draft with a note', async () => {
+    const res = await request(app).post('/attendance/save').set(as('att')).send({ ...body, mode: 'draft', version: 0, entries });
+    expect(res.body).toEqual(expect.objectContaining({ version: 1, finalized: false, saved: 2 }));
+    expect(store.writeSession).toHaveBeenCalledWith(expect.objectContaining({
+      p_mode: 'draft', p_version: 0, p_entries: [
+        { student_id: 'k1', status: 'excused', note: 'Family notified' },
+        { student_id: 'k2', status: null, note: null },
+      ],
+    }));
+  });
+  test('submission requires every student marked and propagates revision conflicts', async () => {
+    const partial = await request(app).post('/attendance/save').set(as('att')).send({ ...body, mode: 'submit', version: 1, entries });
+    expect(partial.status).toBe(400);
+    expect(store.writeSession).not.toHaveBeenCalled();
+    const complete = [entries[0], { ...entries[1], status: 'present' }];
+    store.writeSession.mockResolvedValueOnce({ conflict: 'Attendance changed since you opened it.' });
+    const stale = await request(app).post('/attendance/save').set(as('att')).send({ ...body, mode: 'submit', version: 1, entries: complete });
+    expect(stale.status).toBe(409);
+    expect(store.writeSession).toHaveBeenCalledWith(expect.objectContaining({ p_mode: 'submit', p_version: 1 }));
+  });
+  test('only a school admin may request a submitted correction', async () => {
+    const complete = [entries[0], { ...entries[1], status: 'present' }];
+    const requestBody = { ...body, mode: 'correct', version: 2, entries: complete };
+    expect((await request(app).post('/attendance/save').set(as('att')).send(requestBody)).status).toBe(403);
+    store.finalizedDay.mockResolvedValueOnce([{ student_id: 'k1' }, { student_id: 'k2' }]);
+    store.writeSession.mockResolvedValueOnce({ version: 3, finalized: true, updatedAt: '2026-09-02T10:00:00Z' });
+    const corrected = await request(app).post('/attendance/save').set(as('admin')).send(requestBody);
+    expect(corrected.body).toEqual(expect.objectContaining({ version: 3, canCorrect: true }));
+    expect(store.writeSession).toHaveBeenCalledWith(expect.objectContaining({ p_mode: 'correct', p_can_correct: true, p_version: 2 }));
+  });
+});
+
+describe('GET /attendance/range', () => {
+  const query = { grade: 'Grade 5', section: 'E2E-ATT', from: '2026-09-01', to: '2026-09-30' };
+  test('authorizes the class and returns official records separately from draft summaries', async () => {
+    store.classRange.mockResolvedValueOnce({
+      records: [{ date: '2026-09-01', student_id: 'k1', status: 'present', users: { name: 'Kid One', admission_number: 'A1' } }],
+      sessions: [{ date: '2026-09-02', finalized: false, draft: [{ status: 'excused' }, { status: null, note: 'Private note' }] }],
+    });
+    const res = await request(app).get('/attendance/range').query(query).set(as('att'));
+    expect(res.body.records).toEqual([{ date: '2026-09-01', studentId: 'k1', status: 'present', name: 'Kid One', identifier: 'A1' }]);
+    expect(res.body.days[0]).toEqual(expect.objectContaining({ state: 'draft', draftCounts: expect.objectContaining({ excused: 1, unmarked: 1 }) }));
+    expect(JSON.stringify(res.body)).not.toContain('Private note');
+    expect((await request(app).get('/attendance/range').query(query).set(as('other'))).status).toBe(403);
+    expect((await request(app).get('/attendance/range').query({ ...query, to: '2028-01-01' }).set(as('att'))).status).toBe(400);
+  });
 });
 
 describe('GET /attendance/student/:id/summary', () => {

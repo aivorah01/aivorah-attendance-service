@@ -55,6 +55,11 @@ describe('summarize', () => {
     expect(summary).toEqual({ present: 1, absent: 1, late: 1, total: 3, ratePct: 50 });
   });
   test('no records: rate is null, not 100', () => expect(rules.summarize([]).summary).toEqual({ present: 0, absent: 0, late: 0, total: 0, ratePct: null }));
+  test('excused days appear in history and totals but do not affect the rate', () => {
+    const result = rules.summarize([{ date: '2026-09-01', status: 'excused', note: 'Private' }, { date: '2026-09-02', status: 'late' }]);
+    expect(result.summary).toEqual({ present: 0, absent: 0, late: 1, excused: 1, total: 2, ratePct: 50 });
+    expect(result.history[1]).toEqual({ date: '2026-09-01', status: 'excused' });
+  });
   test('history newest first, at most 30, only date + status', () => {
     const rows = Array.from({ length: 35 }, (_, i) => ({ date: `2026-08-${String(i + 1).padStart(2, '0')}`.replace('2026-08-32', '2026-09-01').replace('2026-08-33', '2026-09-02').replace('2026-08-34', '2026-09-03').replace('2026-08-35', '2026-09-04'), status: 'present', extra: 1 }));
     const { history } = rules.summarize(rows);

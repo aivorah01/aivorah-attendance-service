@@ -2,7 +2,7 @@
  * Pure rules for attendance: who may mark or read, input checks, and the summary maths.
  * `grades` is services/academicStructure.buildGradesSectionsView output.
  */
-const STATUSES = ['present', 'absent', 'late'];
+const STATUSES = ['present', 'absent', 'late', 'excused'];
 const ADMIN_ROLES = ['school_admin', 'super_admin'];
 const norm = (v) => String(v || '').trim();
 
@@ -20,8 +20,10 @@ function isClassTeacher(user, grades, grade, section) {
 // Mark or read a class roster: its class teacher, or an admin of the school.
 function canManageClass(user, grades, grade, section) {
   if (!user || !user.school_id) return false;
-  if (ADMIN_ROLES.includes(user.role)) return !!findSection(grades, grade, section);
-  return isClassTeacher(user, grades, grade, section);
+  const group = (grades || []).find((entry) => norm(entry.name) === norm(grade));
+  const exists = findSection(grades, grade, section);
+  if (ADMIN_ROLES.includes(user.role)) return !!exists;
+  return !!exists && !group?.archived && !exists.archived && isClassTeacher(user, grades, grade, section);
 }
 
 // Classes this teacher is class teacher of (archived grades/sections excluded).
@@ -55,7 +57,7 @@ function validateRecords(records, rosterIds) {
   if (!entries.length) return 'records is empty';
   const allowed = new Set(rosterIds);
   for (const [id, status] of entries) {
-    if (!STATUSES.includes(status)) return `invalid status "${status}" (use present, absent or late)`;
+    if (!STATUSES.includes(status)) return `invalid status "${status}" (use present, absent, late or excused)`;
     if (!allowed.has(id)) return `student ${id} is not in this class`;
   }
   return null;
@@ -63,19 +65,21 @@ function validateRecords(records, rosterIds) {
 
 // Same formula as the monolith (late counts as half), but null instead of 100% when nothing is recorded.
 function summarize(rows) {
-  let present = 0, absent = 0, late = 0;
+  let present = 0, absent = 0, late = 0, excused = 0;
   for (const r of rows || []) {
     if (r.status === 'present') present += 1;
     else if (r.status === 'absent') absent += 1;
     else if (r.status === 'late') late += 1;
+    else if (r.status === 'excused') excused += 1;
   }
-  const total = present + absent + late;
-  const ratePct = total > 0 ? Math.round(((present + late * 0.5) / total) * 100) : null;
+  const eligible = present + absent + late;
+  const total = eligible + excused;
+  const ratePct = eligible > 0 ? Math.round(((present + late * 0.5) / eligible) * 100) : null;
   const history = [...(rows || [])]
     .sort((a, b) => String(b.date).localeCompare(String(a.date)))
     .slice(0, 30)
     .map((r) => ({ date: r.date, status: r.status }));
-  return { summary: { present, absent, late, total, ratePct }, history };
+  return { summary: { present, absent, late, ...(excused ? { excused } : {}), total, ratePct }, history };
 }
 
-module.exports = { STATUSES, findSection, isClassTeacher, canManageClass, teacherClasses, isValidDate, validateRecords, summarize };
+module.exports = { STATUSES, ADMIN_ROLES, findSection, isClassTeacher, canManageClass, teacherClasses, isValidDate, validateRecords, summarize };
