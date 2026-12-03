@@ -3,6 +3,8 @@ const supabase = require('../services/supabase');
 const { buildGradesSectionsView } = require('../services/academicStructure');
 const { ADMIN_ROLES, teacherClasses } = require('../services/rules');
 const store = require('../services/attendanceStore');
+const reportStore = require('../services/reportStore');
+const { teacherMyClasses } = require('../services/myClasses');
 
 const router = express.Router();
 
@@ -41,7 +43,9 @@ async function classCard(grades, grade, section) {
   };
 }
 
-// GET /classes/mine — teacher: class(es) they are class teacher of
+// GET /classes/mine — teacher: class(es) they are class teacher of in `classes`
+// (unchanged, for attendance and older app versions), plus `homeClasses` and
+// `teachingClasses` for My Classes (services/myClasses.js);
 // (attendance's own original use — unchanged shape, just enriched);
 // "My Classes" (student/parent homeroom card) adds classTeacherEmail/Name,
 // studentCount and a short code, previously only on the monolith's route.
@@ -51,8 +55,12 @@ router.get('/mine', async (req, res) => {
     if (!user.school_id) return res.json({ classes: [] });
 
     if (user.role === 'teacher') {
-      const grades = await buildGradesSectionsView(user.school_id);
-      return res.json({ classes: teacherClasses(user, grades) });
+      const [grades, teaching, timetables] = await Promise.all([
+        buildGradesSectionsView(user.school_id),
+        reportStore.teacherSlots(user.school_id, user.id),
+        reportStore.liveClassTimetables(user.school_id),
+      ]);
+      return res.json({ classes: teacherClasses(user, grades), ...teacherMyClasses(user, grades, teaching, timetables) });
     }
 
     if (req.query.purpose === 'attendance' && ADMIN_ROLES.includes(user.role)) {

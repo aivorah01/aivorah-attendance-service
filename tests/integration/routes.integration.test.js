@@ -52,9 +52,16 @@ jest.mock('../../services/attendanceStore', () => ({
   childrenOf: jest.fn(async () => []),
 }));
 
+// My Classes reads the teacher's Teaching Classes and the live timetables here.
+jest.mock('../../services/reportStore', () => ({
+  teacherSlots: jest.fn(async () => []),
+  liveClassTimetables: jest.fn(async () => ({ live: new Map(), upcoming: new Map() })),
+}));
+
 const request = require('supertest');
 const supabase = require('../../services/supabase');
 const store = require('../../services/attendanceStore');
+const reportStore = require('../../services/reportStore');
 const app = require('../../index');
 
 const as = (key) => ({ Authorization: `Bearer ${key}` });
@@ -96,6 +103,27 @@ describe('GET /classes/mine', () => {
     expect(admin.body.classes.map(({ section }) => section)).toEqual(['E2E-ATT', 'E2E-ATT-B']);
     const teacher = await request(app).get(path).set(as('att'));
     expect(teacher.body.classes.map(({ section }) => section)).toEqual(['E2E-ATT']);
+  });
+  test('My Classes: Home Class plus Teaching Classes grouped by section, with the next period', async () => {
+    reportStore.teacherSlots.mockResolvedValueOnce([
+      { grade: 'Grade 5', section: 'E2E-ATT-B', subject: 'Mathematics' },
+      { grade: 'Grade 5', section: 'E2E-ATT-B', subject: 'Science' },
+      { grade: 'Grade 5', section: 'E2E-ATT', subject: 'English' },
+      { grade: 'Grade 9', section: 'Z', subject: 'Art' },
+    ]);
+    reportStore.liveClassTimetables.mockResolvedValueOnce({
+      live: new Map([['grade 5|e2e-att-b', { period_defs: [{ id: 'p1', code: 'P1', start: '08:00', end: '08:45' }],
+        entries: [{ teacherId: 't1', day: 'MON', periodId: 'p1', periodCode: 'P1', type: 'class', subject: 'Mathematics', room: 'R1' }] }]]),
+      upcoming: new Map(),
+    });
+    const res = await request(app).get('/classes/mine').set(as('att'));
+    expect(res.status).toBe(200);
+    expect(res.body.classes.map((c) => c.section)).toEqual(['E2E-ATT']);
+    expect(res.body.homeClasses).toEqual([expect.objectContaining({ label: 'Grade 5 E2E-ATT', kind: 'home', subjects: ['English'], studentCount: 2 })]);
+    expect(res.body.teachingClasses).toEqual([expect.objectContaining({
+      label: 'Grade 5 E2E-ATT-B', kind: 'teaching', subjects: ['Mathematics', 'Science'], studentCount: 1,
+      timetable: { status: 'active', periodsPerWeek: 1 }, nextPeriod: expect.objectContaining({ day: 'MON', periodCode: 'P1', subject: 'Mathematics' }),
+    })]);
   });
   test('a teacher with no school gets an empty list', async () => {
     expect((await request(app).get('/classes/mine').set(as('noschool'))).body).toEqual({ classes: [] });
