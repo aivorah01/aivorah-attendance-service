@@ -7,6 +7,15 @@ const router = express.Router();
 const { ADMIN_ROLES } = rules;
 const NOT_CLASS_TEACHER = { error: 'You are not the class teacher of this class' };
 const validClass = (grade, section) => typeof grade === 'string' && !!grade.trim() && typeof section === 'string' && !!section.trim();
+const schemaErrors = new Set(['42P01', '42703', '42883', 'PGRST202', 'PGRST204', 'PGRST205']);
+
+function attendanceFailure(res, err, action, fallback) {
+  console.error(`[attendance/${action}]`, err?.code, err?.message);
+  if (schemaErrors.has(err?.code) && /attendance_sessions|attendance_records|write_class_attendance/i.test(err?.message || '')) {
+    return res.status(503).json({ error: 'Attendance database setup is incomplete. Contact your school administrator.', code: 'ATTENDANCE_SCHEMA_NOT_READY' });
+  }
+  return res.status(500).json({ error: fallback });
+}
 
 // GET /attendance/class?grade=&section=&date= — the class roster with each student's status for the day.
 router.get('/class', async (req, res) => {
@@ -38,8 +47,7 @@ router.get('/class', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[GET /attendance/class]', err.message);
-    return res.status(500).json({ error: 'Failed to fetch class attendance' });
+    return attendanceFailure(res, err, 'class', 'Failed to fetch class attendance');
   }
 });
 
@@ -91,8 +99,7 @@ router.post('/save', async (req, res) => {
     };
     return res.json({ success: true, date, saved: rows.length, ...workflow });
   } catch (err) {
-    console.error('[POST /attendance/save]', err.message);
-    return res.status(500).json({ error: 'Failed to save attendance' });
+    return attendanceFailure(res, err, 'save', 'Failed to save attendance');
   }
 });
 
@@ -122,8 +129,7 @@ router.get('/range', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[GET /attendance/range]', err.message);
-    return res.status(500).json({ error: 'Failed to load attendance records' });
+    return attendanceFailure(res, err, 'range', 'Failed to load attendance records');
   }
 });
 

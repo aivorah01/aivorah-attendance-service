@@ -57,11 +57,31 @@ router.get('/class', async (req, res) => {
     const access = rules.classAccess(req.user, grades, slots, grade, section);
     if (!access.allowed) return res.status(403).json({ error: 'You do not teach this class' });
     const students = await store.roster(req.user.school_id, grade, section);
+    const [marks, classSubjects] = await Promise.all([
+      store.marksFor(students.map(student => student.id), academicYear),
+      access.isHomeClass ? store.classTimetableSubjects(req.user.school_id, grade, section) : [],
+    ]);
+    const subjects = new Set(access.mySubjects.map(subject => norm(subject).toLowerCase()));
+    const byStudent = new Map();
+    for (const row of marks) {
+      if (!access.isHomeClass && !subjects.has(norm(row.subject).toLowerCase())) continue;
+      if (!byStudent.has(row.student_id)) byStudent.set(row.student_id, []);
+      byStudent.get(row.student_id).push(row);
+    }
     return res.json({
       grade, section, academicYear,
       isHomeClass: access.isHomeClass, mySubjects: access.mySubjects,
       canDownload: access.canDownload, canShare: access.canShare,
-      students: students.map((s) => ({ id: s.id, name: s.name, admissionNumber: s.admission_number || null })),
+      students: students.map((s) => {
+        const visibleMarks = byStudent.get(s.id) || [];
+        const report = rules.buildReport(visibleMarks, { studentName: s.name, classSubjects, onlySubjects: access.isHomeClass ? null : access.mySubjects });
+        return {
+          id: s.id, name: s.name, admissionNumber: s.admission_number || null,
+          curriculum: s.curriculum || null, photoUrl: s.photo_url || null,
+          reportStatus: !report.rows.length ? 'no_marks' : report.pendingSubjects.length ? 'draft' : 'ready',
+          lastUpdated: visibleMarks.map(row => row.updated_at).filter(Boolean).sort().at(-1) || null,
+        };
+      }),
     });
   } catch (err) {
     return fail(res, 'GET /reports/class', err);

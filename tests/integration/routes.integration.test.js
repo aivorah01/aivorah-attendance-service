@@ -142,6 +142,13 @@ describe('GET /attendance/class', () => {
     store.roster.mockRejectedValueOnce(new Error('db down'));
     expect((await request(app).get('/attendance/class').query(q).set(as('att'))).status).toBe(500);
   });
+  test('an old database returns an actionable setup error and no successful roster', async () => {
+    store.readSession.mockRejectedValueOnce({ code: 'PGRST205', message: "Could not find the table 'public.attendance_sessions' in the schema cache" });
+    const res = await request(app).get('/attendance/class').query(q).set(as('att'));
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('ATTENDANCE_SCHEMA_NOT_READY');
+    expect(res.body).not.toHaveProperty('students');
+  });
   test('returns a draft to the authorized teacher independently of official records', async () => {
     store.readSession.mockResolvedValueOnce({ version: 4, draft: [{ student_id: 'k1', status: 'excused', note: 'Excused reason' }], finalized: false });
     const result = await request(app).get('/attendance/class').query(q).set(as('att'));

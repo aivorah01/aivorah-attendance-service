@@ -109,7 +109,10 @@ describe('GET /reports/class', () => {
     const res = await request(app).get('/reports/class').query({ grade: 'Grade 8', section: 'A' }).set(as('t1'));
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ isHomeClass: true, mySubjects: ['Maths'], canDownload: true, canShare: true });
-    expect(res.body.students).toEqual([{ id: 'k1', name: 'Asha', admissionNumber: 'A-1' }, { id: 'k2', name: 'Ravi', admissionNumber: null }]);
+    expect(res.body.students).toMatchObject([
+      { id: 'k1', name: 'Asha', admissionNumber: 'A-1', reportStatus: 'draft' },
+      { id: 'k2', name: 'Ravi', admissionNumber: null, reportStatus: 'no_marks' },
+    ]);
   });
   test('T2 (subject teacher): same students, no Download or Share', async () => {
     const res = await request(app).get('/reports/class').query({ grade: 'Grade 8', section: 'A' }).set(as('t2'));

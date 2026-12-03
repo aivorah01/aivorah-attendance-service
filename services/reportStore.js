@@ -55,7 +55,7 @@ async function classTimetableSubjects(schoolId, grade, section) {
 async function roster(schoolId, grade, section) {
   const { data, error } = await supabase
     .from('users')
-    .select('id, name, email, admission_number')
+    .select('id, name, email, admission_number, curriculum, photo_url')
     .eq('school_id', schoolId).eq('role', 'student').eq('grade', grade).eq('section', section)
     .neq('status', 'archived')
     .order('name');
@@ -74,7 +74,7 @@ async function getStudent(studentId) {
 async function marksFor(studentIds, academicYear) {
   if (!studentIds.length) return [];
   const { data, error } = await supabase
-    .from('student_marks').select('student_id, subject, marks')
+    .from('student_marks').select('student_id, subject, marks, updated_at')
     .eq('academic_year', academicYear).in('student_id', studentIds);
   if (error) throw error;
   return data || [];
