@@ -18,20 +18,49 @@ async function schoolInfo(schoolId) {
   return { name, academicYear: school?.academic_year || null, logoUrl };
 }
 
-// Every timetable period this teacher takes in their school: [{ grade, section, subject }].
+// The classes and subjects this teacher teaches in their school: [{ grade, section, subject }].
+// From their active Teaching Class assignments (teacher_class_assignments,
+// aivorah-db 0041; no timetable period needed) plus every published
+// timetable period they take. Read on every request, so removed access ends
+// on the next one.
 async function teacherSlots(schoolId, teacherId) {
-  const { data: timetables, error } = await supabase
-    .from('class_timetables').select('id, grade, section').eq('school_id', schoolId);
+  const [{ data: assigned, error: aErr }, { data: timetables, error }] = await Promise.all([
+    supabase.from('teacher_class_assignments').select('grade, section, subject')
+      .eq('school_id', schoolId).eq('teacher_id', teacherId).eq('status', 'active'),
+    supabase.from('class_timetables').select('id, grade, section').eq('school_id', schoolId),
+  ]);
+  if (aErr) throw aErr;
   if (error) throw error;
-  if (!timetables?.length) return [];
+  const out = (assigned || []).filter((a) => norm(a.subject))
+    .map((a) => ({ grade: norm(a.grade), section: norm(a.section), subject: norm(a.subject) }));
+  if (!timetables?.length) return out;
   const byId = new Map(timetables.map((t) => [t.id, t]));
   const { data: slots, error: slotErr } = await supabase
     .from('timetable_slots').select('timetable_id, subject_name')
     .eq('teacher_id', teacherId).in('timetable_id', [...byId.keys()]);
   if (slotErr) throw slotErr;
-  return (slots || [])
+  return out.concat((slots || [])
     .filter((s) => byId.has(s.timetable_id) && norm(s.subject_name))
-    .map((s) => ({ grade: byId.get(s.timetable_id).grade, section: byId.get(s.timetable_id).section || '', subject: norm(s.subject_name) }));
+    .map((s) => ({ grade: byId.get(s.timetable_id).grade, section: byId.get(s.timetable_id).section || '', subject: norm(s.subject_name) })));
+}
+
+// Published (live) class timetable versions of a school (aivorah-db 0040):
+// [{ grade, section, periodDefs, entries, publishedAt }], newest per class.
+async function liveClassTimetables(schoolId) {
+  const { data, error } = await supabase.from('timetable_versions')
+    .select('grade, section, period_defs, entries, published_at, status, effective_from')
+    .eq('school_id', schoolId).eq('kind', 'class').in('status', ['published', 'scheduled']);
+  if (error) throw error;
+  const live = new Map();
+  const upcoming = new Map();
+  for (const v of data || []) {
+    const k = `${norm(v.grade).toLowerCase()}|${norm(v.section).toLowerCase()}`;
+    if (v.status === 'scheduled') {
+      const cur = upcoming.get(k);
+      if (!cur || String(v.effective_from) < String(cur.effective_from)) upcoming.set(k, v);
+    } else if (!live.has(k) || String(v.published_at || '') > String(live.get(k).published_at || '')) live.set(k, v);
+  }
+  return { live, upcoming };
 }
 
 // Distinct subjects on one class's timetable, whoever teaches them.
@@ -105,4 +134,4 @@ async function sendReportMessages(rows) {
   if (error) throw error;
 }
 
-module.exports = { schoolInfo, teacherSlots, classTimetableSubjects, roster, getStudent, marksFor, upsertMarks, parentsOf, sendReportMessages };
+module.exports = { schoolInfo, teacherSlots, liveClassTimetables, classTimetableSubjects, roster, getStudent, marksFor, upsertMarks, parentsOf, sendReportMessages };
